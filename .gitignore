@@ -1,0 +1,4 @@
+venv/
+passwords.yml
+*.pyc
+__pycache__/
