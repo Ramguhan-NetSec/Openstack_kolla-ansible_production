@@ -1,0 +1,192 @@
+# OpenStack 2026.2 (Hibiscus) Single-Node Deployment & Troubleshooting Runbook (`all-in-one`)
+
+This runbook documents the complete Kolla-Ansible deployment workflow from the Linux Mint workstation (`tech4biz-MS-7D99`) to the single-node VMware VM (`openstack-aio` at `172.16.128.149`), incorporating all pre-flight fixes so future rebuilds succeed in a single pass.
+
+---
+
+## 1. Root-Cause Summary & Single-Pass Preventions
+
+Every issue encountered during initial deployment is prevented upfront by applying these six configurations before running `kolla-ansible deploy`:
+
+| Symptom / Error Encountered | Root Cause | Single-Pass Prevention |
+| :--- | :--- | :--- |
+| `Could not open /dev/vmmon: No such file or directory` on host | Host Linux kernel updates invalidate VMware's compiled `vmmon` and `vmnet` kernel modules. | Rebuild and load `vmmon`/`vmnet` on `tech4biz-MS-7D99` via `vmware-modconfig` before powering on the VM. |
+| `Interface 'eth0' not present on host '172.16.128.149'` | Leaving `/etc/kolla/globals.yml` commented out makes Kolla-Ansible default to `eth0` and Rocky Linux images. | Explicitly define `kolla_base_distro: "ubuntu"`, `network_interface: "ens33"`, and `neutron_external_interface: "ens34"` in `globals.yml`. |
+| `prechecks` fails on `quay.io/openstack.kolla` images, while `deploy` rejects `--use-test-images` | Kolla-Ansible 2026.2 requires `--use-test-images` during `prechecks` (and `upgrade`) to allow upstream public images, but `deploy` does not accept the flag. | Pass `--use-test-images` **only** to `kolla-ansible prechecks`, and omit it on `kolla-ansible deploy`. |
+| `Can't connect to MySQL server on '172.16.128.100' (No route to host)` & `Got error: 98: Address already in use` on port `3306` | Keepalived VRRP VIP (`.100`) can flap under heavy VM I/O; switching to `.149` without removing old `proxysql`/`haproxy` containers leaves port `3306` occupied. | For a single-node VM lab, bind directly to `172.16.128.149` and set `enable_haproxy: "no"` in `globals.yml` from the start (re-enable HAProxy + VIP only on multi-node physical racks). |
+| `BOOT FAILED: ERROR: epmd error for host openstack-aio: address` | Ubuntu Server maps `127.0.1.1 openstack-aio` in `/etc/hosts`, while Kolla binds RabbitMQ's `epmd` exclusively to the management IP (`172.16.128.149`). | Replace any `127.0.1.1` entry in `/etc/hosts` with `172.16.128.149 openstack-aio` before deploying. |
+| `Restart rabbitmq container` fails with `Container timed out` | Heavy VM disk I/O during image extraction and container bootstrap can exceed Kolla's default 120-second Docker client timeout. | Pass `-e docker_client_timeout=300` to `kolla-ansible deploy`. |
+
+---
+
+## 2. Host & Target VM Pre-Flight Setup (Single-Step Preparation)
+
+### A. Verify Host VMware Kernel Modules (`tech4biz-MS-7D99`)
+Run on your Linux Mint workstation whenever a host kernel update prevents VMware VMs from starting:
+
+```bash
+# Rebuild and load VMware kernel modules, then start virtual NAT networking
+sudo vmware-modconfig --console --install-all
+sudo modprobe vmmon vmnet
+sudo systemctl restart vmware
+sudo vmware-networks --start
+```
+*Verification:* `ls -l /dev/vmmon` exists and `ping -c 2 172.16.128.149` succeeds after powering on `OPS-Ubuntu 64-bit server 24.0`.
+
+### B. Pin Static IP, Unnumbered `ens34`, and `/etc/hosts` on `openstack-aio`
+Run inside the `openstack-aio` VM console (`net-admin@openstack-aio`) to lock `172.16.128.149/24` statically, bring `ens34` up at Layer 2 with no IP, and map `openstack-aio` to `172.16.128.149`:
+
+```bash
+# 1. Back up default DHCP Netplan configs and apply static dual-NIC Netplan
+sudo mkdir -p /etc/netplan/backup
+sudo mv /etc/netplan/*.yaml /etc/netplan/backup/
+
+cat << 'EOF' | sudo tee /etc/netplan/01-openstack.yaml
+network:
+  version: 2
+  ethernets:
+    ens33:
+      dhcp4: false
+      addresses:
+        - 172.16.128.149/24
+      routes:
+        - to: default
+          via: 172.16.128.2
+      nameservers:
+        addresses:
+          - 8.8.8.8
+          - 1.1.1.1
+    ens34:
+      dhcp4: false
+      dhcp6: false
+EOF
+
+sudo chmod 600 /etc/netplan/01-openstack.yaml
+sudo netplan apply
+
+# 2. Map openstack-aio to 172.16.128.149 (prevents RabbitMQ epmd 127.0.1.1 failures)
+sudo sed -i '/openstack-aio/d' /etc/hosts
+echo "172.16.128.149 openstack-aio" | sudo tee -a /etc/hosts
+```
+*Verification:* `ip -br a` shows `ens33 UP 172.16.128.149/24` and `ens34 UP` (no IP), and `getent hosts openstack-aio` outputs `172.16.128.149 openstack-aio`.
+
+### C. Configure SSH Key Access & Inventory (`tech4biz-MS-7D99`)
+Run in your VS Code terminal inside `~/Desktop/Openstack_kolla_ansible`:
+
+```bash
+source venv/bin/activate
+
+# Copy single-node inventory template and target 172.16.128.149 over SSH
+cp venv/share/kolla-ansible/ansible/inventory/all-in-one .
+sed -i 's/^localhost.*ansible_connection=local/172.16.128.149 ansible_user=net-admin/g' all-in-one
+
+# Generate and copy SSH key if not already present
+test -f ~/.ssh/id_ed25519 || ssh-keygen -t ed25519 -N "" -f ~/.ssh/id_ed25519
+ssh-copy-id net-admin@172.16.128.149
+
+# Test Ansible SSH connectivity
+ansible -i all-in-one all -m ping
+```
+*Verification:* `ansible -i all-in-one all -m ping` outputs `172.16.128.149 | SUCCESS => {"ping": "pong"}`.
+
+---
+
+## 3. Kolla-Ansible Configuration (`/etc/kolla/globals.yml`)
+
+### Understanding Enabled-by-Default vs. Optional Services
+* **Enabled automatically (`"yes"` by default):** `mariadb`, `rabbitmq`, `memcached`, `fluentd`, `keystone`, `glance`, `placement`, `nova`, `neutron`, `heat`, and `horizon`. You do not need to uncomment these in `globals.yml` unless you want to disable them.
+* **Disabled by default (`"no"`):** Optional add-ons (`cinder`, `octavia`, `barbican`, `magnum`, `manila`, `prometheus`). Enable these incrementally after the core cloud is verified.
+
+### Write Single-Node `globals.yml` Settings
+Run in `~/Desktop/Openstack_kolla_ansible` (with `venv` active):
+
+```bash
+# Remove any duplicate VIP or HAProxy lines before writing clean settings
+sed -i '/^[[:space:]]*kolla_internal_vip_address:/d' /etc/kolla/globals.yml
+sed -i '/^[[:space:]]*enable_haproxy:/d' /etc/kolla/globals.yml
+
+cat << 'EOF' >> /etc/kolla/globals.yml
+
+# --- Single-Node Lab Settings (Direct-IP Mode) ---
+kolla_base_distro: "ubuntu"
+openstack_release: "2026.2"
+kolla_internal_vip_address: "172.16.128.149"
+network_interface: "ens33"
+neutron_external_interface: "ens34"
+enable_haproxy: "no"
+EOF
+
+# Verify active (uncommented) configuration lines
+grep -v '^[[:space:]]*#' /etc/kolla/globals.yml | grep -v '^[[:space:]]*$'
+```
+> **Note for Physical Rack Deployment:** When deploying across multiple physical servers later, change `kolla_internal_vip_address` to a dedicated unused Virtual IP and set `enable_haproxy: "yes"` so Keepalived and HAProxy load-balance API traffic across controller nodes.
+
+---
+
+## 4. Single-Pass Deployment & Post-Deploy Verification
+
+Run these commands sequentially from `~/Desktop/Openstack_kolla_ansible` (`venv` active):
+
+```bash
+# 1. Install Docker Engine, Python Docker SDK, and kernel modules on openstack-aio
+kolla-ansible bootstrap-servers -i all-in-one
+
+# 2. Validate OS, network interfaces, ports, and passwords (requires --use-test-images)
+kolla-ansible prechecks -i all-in-one --use-test-images
+
+# 3. Pull OpenStack 2026.2 images and deploy all core services (with 300s Docker timeout)
+kolla-ansible deploy -i all-in-one -e docker_client_timeout=300
+
+# 4. Generate /etc/kolla/admin-openrc.sh and /etc/kolla/clouds.yaml on workstation
+kolla-ansible post-deploy -i all-in-one
+```
+*Verification:* Every playbook finishes with `failed=0` in `PLAY RECAP`.
+
+### Verify Services, Horizon Dashboard, and OpenStack CLI
+1. **Check Containers & Port 80:**
+   ```bash
+   ssh net-admin@172.16.128.149 "sudo docker ps --format 'table {{.Names}}\t{{.Status}}' && sudo ss -tlnp | grep :80"
+   ```
+2. **Access Horizon Web UI:**
+   * Retrieve the admin password: `grep '^keystone_admin_password:' /etc/kolla/passwords.yml`
+   * Open `http://172.16.128.149` in Firefox and log in as `admin`.
+3. **Install & Test OpenStack CLI:**
+   ```bash
+   pip install python-openstackclient
+   source /etc/kolla/admin-openrc.sh
+   openstack endpoint list
+   openstack hypervisor list
+   openstack network agent list
+   ```
+*Verification:* `openstack hypervisor list` shows `openstack-aio` in `up` state, and `openstack network agent list` shows `:-)` (alive) for Open vSwitch, DHCP, and L3 agents.
+
+---
+
+## 5. Quick Recovery Commands (If a Service Stalls)
+
+* **Leftover HA containers blocking ports after switching from VIP to direct IP:**
+  ```bash
+  ssh net-admin@172.16.128.149 "sudo docker rm -f haproxy keepalived proxysql 2>/dev/null || true"
+  ```
+* **RabbitMQ container exits or stays unhealthy after an `/etc/hosts` or VIP change:**
+  ```bash
+  ssh net-admin@172.16.128.149 "sudo docker rm -f rabbitmq && sudo docker volume rm -f rabbitmq"
+  kolla-ansible deploy -i all-in-one -e docker_client_timeout=300
+  ```
+* **MariaDB refuses to start after an unclean VM shutdown (`safe_to_bootstrap: 0`):**
+  ```bash
+  ssh net-admin@172.16.128.149 "sudo sed -i 's/safe_to_bootstrap: 0/safe_to_bootstrap: 1/' /var/lib/docker/volumes/mariadb/_data/grastate.dat && sudo docker start mariadb"
+  ```
+
+---
+
+## 6. Sync Working Configuration to GitHub
+
+Keep `/etc/kolla/passwords.yml` and `/etc/kolla/admin-openrc.sh` strictly outside the repository, and commit only your sanitized config and runbooks:
+
+```bash
+cp /etc/kolla/globals.yml .
+git add globals.yml all-in-one "3. OPENSTACK_KOLLA_DEPLOYMENT.md"
+git commit -m "Add OpenStack 2026.2 single-node deployment runbook and working globals.yml"
+env -u VSCODE_GIT_ASKPASS_MAIN -u VSCODE_GIT_ASKPASS_NODE -u GIT_ASKPASS git push
+```
