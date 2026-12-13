@@ -194,6 +194,7 @@ A common misconception is that all default services must stay enabled even when 
    * **Barbican (`enable_barbican: "yes"`):** Required if you enable TLS/HTTPS listeners on **Octavia** load balancers or volume encryption in **Cinder**.
    * **Ceilometer + Gnocchi (`enable_ceilometer: "yes"`, `enable_gnocchi: "yes"`):** Required if you enable **Aodh** auto-scaling or **CloudKitty** usage rating/billing.
 
+---
 ## 6. Repository Structure & Guide Index
 
 Use the guide matching your current task so steps never overlap:
@@ -204,10 +205,13 @@ Use the guide matching your current task so steps never overlap:
 | `2. VMWARE_SINGLE_NODE_SETUP.md` | VMware Workstation VM hardware sizing, dual-NIC setup (`ens33`/`ens34`), and Ubuntu 24.04.5 OS installation. | Yes |
 | `3. INSTALLING_OPENSTACK.md` | Single-node (`all-in-one`) Kolla-Ansible deployment, root-cause fixes, verification commands, and recovery. | Yes |
 | `4. HOW TO CLONE AND RUN.md` | Quickstart guide for cloning this repo onto another workstation and deploying to a VM with any static IP. | Yes |
+| `5. OPENSTACK_NETWORKING_LAB.md` | 20-topic practical networking lab (Horizon GUI → Under-the-Hood → Terraform IaC). | Yes |
+| `6. UNDER_THE_HOOD_INSPECTION.md` | Read-only inspection cheat sheet for MariaDB, RabbitMQ, Memcached, OVS, namespaces, and live logs. | Yes |
+| `terraform-lab/` | Terraform IaC configuration recreating the multi-subnet OpenStack networking lab declaratively. | Yes (Code only) |
 | `all-in-one` | Single-node inventory targeting the lab VM over SSH (`net-admin`). | Yes |
 | `multinode` | Multi-node inventory mapping physical rack servers (`control`, `network`, `compute`, `storage`). | Yes |
 | `globals.yml` | Sanitized working copy of `/etc/kolla/globals.yml` (interfaces, VIP/IP, release tag, enabled services). | Yes |
-| `.gitignore` | Blocks local Python virtual environments (`venv/`) and plaintext secrets (`passwords.yml`) from Git. | Yes |
+| `.gitignore` | Blocks local Python virtual environments (`venv/`), Terraform state/plugins, and plaintext secrets (`passwords.yml`) from Git. | Yes |
 | `venv/` | Local Python virtual environment holding `kolla-ansible`, `ansible-core`, and `python-openstackclient`. | No (Local only) |
 | `/etc/kolla/passwords.yml` | Auto-generated cryptographic passwords and SSH keys for internal OpenStack services. | No (Never commit) |
 
