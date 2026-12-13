@@ -245,9 +245,10 @@ kolla-genpwd
 Follow this workflow when deploying across physical rack servers (for single-node VMware lab deployment, proceed directly to `3. INSTALLING_OPENSTACK.md`):
 
 ### A. Prepare Target Rack Nodes
-1. **OS & SSH:** Install Ubuntu 24.04 LTS or Rocky Linux 9 on each node, distribute your workstation SSH key (`ssh-copy-id user@<node-ip>`), and grant passwordless sudo (`NOPASSWD: ALL`).
-2. **Dual NICs / Bonding:** Configure a management interface (or LACP `bond0`) with a static management IP, and leave the external provider interface (`neutron_external_interface`) `UP` with no IP address for Open vSwitch `br-ex`.
-3. **Storage:** Provide raw unformatted disks for Ceph OSDs or a `cinder-volumes` LVM volume group for Cinder block storage.
+1. **OS & Python:** Install Ubuntu 24.04 LTS or Rocky Linux 9 on each target node with Python 3 installed.
+2. **SSH Key-Based Auth & Sudo:** Generate an Ed25519 SSH keypair on the deployment workstation and copy the public key to every rack node (`ssh-copy-id user@<node-ip>`). Key-based login authenticates cryptographically without sending passwords over the network, and temporary `NOPASSWD: ALL` sudo allows Ansible to configure Docker, kernel modules, and Open vSwitch non-interactively.
+3. **Dual NICs / Bonding:** Configure a management interface (or LACP `bond0`) with a static management IP, and leave the external provider interface (`neutron_external_interface`) `UP` with no IP address for Open vSwitch `br-ex`.
+4. **Storage:** Provide raw unformatted disks for Ceph OSDs or a `cinder-volumes` LVM volume group for Cinder block storage.
 
 ### B. Configure `multinode` & `/etc/kolla/globals.yml`
 1. Assign server IPs to `[control]` (3 nodes recommended for HA), `[network]`, `[compute]`, and `[storage]` in `multinode`, then test reachability:
@@ -282,3 +283,25 @@ git add globals.yml multinode
 git commit -m "Update production globals.yml and multinode inventory"
 env -u VSCODE_GIT_ASKPASS_MAIN -u VSCODE_GIT_ASKPASS_NODE -u GIT_ASKPASS git push
 ```
+
+### D. Post-Deployment SSH & Access Hardening (Production Best Practices)
+Once `kolla-ansible deploy` and `post-deploy` succeed across your rack nodes, apply these four controls to harden remote access:
+
+1. **Use a Passphrase-Protected Deployment Key with `ssh-agent`:**
+   Protect the workstation private key with a passphrase on disk and load it into memory only during maintenance windows:
+   ```bash
+   ssh-keygen -t ed25519 -f ~/.ssh/id_ed25519_prod
+   eval "$(ssh-agent -s)"
+   ssh-add ~/.ssh/id_ed25519_prod
+   ```
+2. **Disable SSH Password Authentication on All Rack Nodes:**
+   After verifying key-based login works, turn off password logins so attackers cannot brute-force accounts over SSH. On Ubuntu 24.04, place the drop-in file at `01-ssh-hardening.conf` so it takes precedence over `50-cloud-init.conf`:
+   ```bash
+   echo -e "PasswordAuthentication no\nPubkeyAuthentication yes" | sudo tee /etc/ssh/sshd_config.d/01-ssh-hardening.conf
+   sudo sshd -T | grep -i passwordauthentication
+   sudo systemctl reload ssh
+   ```
+3. **Restrict Port `22` to the Bastion / Management Subnet:**
+   Configure `ListenAddress <NODE_MGMT_IP>` in `/etc/ssh/sshd_config.d/01-ssh-hardening.conf` so `sshd` listens only on the management NIC, and allow TCP port `22` exclusively from your bastion or deployment workstation IP via host firewall (`ufw`/`firewalld`) and switch ACLs.
+4. **Scope `NOPASSWD` Sudo to Automation Accounts Only:**
+   During `bootstrap-servers`, Kolla-Ansible creates an internal `kolla` user with a dedicated SSH keypair (stored in `/etc/kolla/passwords.yml`) for day-2 lifecycle runs. Remove `NOPASSWD: ALL` from personal engineer accounts after deployment so interactive administrative commands require a password.
