@@ -103,23 +103,23 @@ OpenStack releases every **6 months** (`.1` in spring, `.2` in autumn) using alp
 
 ## 4. End-to-End Architecture: Authentication, Messaging & VM Provisioning Flow
 
-OpenStack services are decoupled microservices that never call each other's databases directly. Instead, they coordinate through **REST APIs**, a **centralized RabbitMQ message bus**, a **shared MariaDB database**, and **Memcached**:
+OpenStack services are decoupled microservices that do not query each other's databases directly. Instead, they coordinate through **HTTP REST APIs**, a **centralized RabbitMQ RPC message bus**, a **shared MariaDB database**, and **Memcached**:
 
 ```text
 [User: Horizon / CLI / Terraform]
         │
-        ├── 1. Authenticate ──────────────► [Keystone] ──► Issues Fernet Token (cached in Memcached)
+        ├── 1. Authenticate (REST) ─────────► [Keystone] ──► Issues Fernet Token (cached in Memcached)
         │
-        └── 2. POST /servers (with Token) ─► [nova-api] ──► Writes initial BUILD record to [MariaDB]
+        └── 2. POST /servers (REST + Token) ► [nova-api] ──► Writes initial BUILD record to [MariaDB]
                                                   │
-                                          3. RPC Call via [RabbitMQ]
+                                          3. rpc.call via [RabbitMQ]
                                                   ▼
                                            [nova-scheduler] ◄── Queries free vCPU/RAM/Disk ──► [Placement API]
                                                   │
-                                          4. RPC Cast via [RabbitMQ] (to selected host)
+                                          4. rpc.cast via [RabbitMQ] (to selected host)
                                                   ▼
                                            [nova-compute] (Hypervisor Host)
-                                             ├── 5. Downloads OS image ──────────► [Glance]
+                                             ├── 5. Downloads OS image (REST) ───► [Glance]
                                              ├── 6. Requests port/IP/SG (RPC) ───► [Neutron] ──► Wires tap to OVS br-int
                                              ├── 7. Attaches block volume (opt) ─► [Cinder]
                                              └── 8. Boots KVM domain (libvirt) ──► Updates ACTIVE state in [MariaDB]
@@ -128,12 +128,24 @@ OpenStack services are decoupled microservices that never call each other's data
 ### Step-by-Step Provisioning Lifecycle
 1. **Authentication (`Keystone` + `Memcached`):** The client (Horizon, `openstack` CLI, or Terraform) sends credentials to **Keystone**, which verifies them against **MariaDB** and returns a scoped **Fernet token** plus the **Service Catalog** (endpoint URLs for Nova, Neutron, Glance, etc.). Subsequent API requests validate this token via **Memcached** without repeatedly querying MariaDB.
 2. **API Ingestion (`nova-api` + `MariaDB`):** The client sends a `POST /servers` request with the token, flavor ID, image ID, and network UUID to `nova-api`. After validating the token with Keystone, `nova-api` writes the initial instance record (`vm_state = building`) to **MariaDB** and publishes a scheduling request onto **RabbitMQ**.
-3. **Host Selection & Resource Claim (`nova-scheduler` + `Placement`):** `nova-scheduler` consumes the message from RabbitMQ and queries the **Placement** service (`placement-api`) for compute nodes matching the requested vCPUs, RAM, disk, and CPU traits. After filtering and weighing candidates, `nova-scheduler` claims the resource allocation in Placement and sends an asynchronous RPC cast through **RabbitMQ** to the chosen hypervisor's `nova-compute` queue.
+3. **Host Selection & Resource Claim (`nova-scheduler` + `Placement`):** `nova-scheduler` consumes the message from RabbitMQ and queries the **Placement** service (`placement-api`) for compute nodes matching the requested vCPUs, RAM, disk, and CPU traits. After filtering and weighing candidates, `nova-scheduler` claims the resource allocation in Placement and sends an asynchronous `rpc.cast` through **RabbitMQ** to the chosen hypervisor's `nova-compute` queue.
 4. **Image, Network & Storage Wiring (`nova-compute` + `Glance` + `Neutron` + `Cinder`):**
    * **Image:** `nova-compute` pulls the `qcow2`/`raw` image from **Glance** over HTTP and caches it locally on the compute node.
    * **Networking:** `nova-compute` calls **Neutron** (`neutron-server`), which allocates a MAC/IP in MariaDB and dispatches RPC messages via **RabbitMQ** to the host's **OVS agent** and **DHCP agent** (`dnsmasq`) to plug a `tap` interface into `br-int` and apply security group rules.
    * **Storage (Optional):** If booting from a persistent volume, `nova-compute` calls **Cinder** to attach the iSCSI/RBD block target.
 5. **Hypervisor Boot (`libvirt` / `KVM`):** `nova-compute` generates the libvirt XML definition, launches the KVM virtual machine, and updates the instance status to `ACTIVE` in **MariaDB**.
+
+### How RPC (`oslo.messaging`) & REST APIs Coordinate Services
+
+**RPC (Remote Procedure Call)** allows one OpenStack component to execute a function inside another component running in a separate container or server across the network. Implemented by the **`oslo.messaging`** library on top of **RabbitMQ**, services exchange structured JSON payloads containing the target method name and arguments:
+
+* **HTTP REST APIs (External & Cross-Project Boundaries):** Used when users, Terraform, Horizon, or a separate OpenStack project call a service endpoint (e.g., `nova-api`, `placement-api`, `glance-api`). REST is stateless, load-balanced behind HAProxy, and enforces Keystone tokens on every request.
+* **RPC over RabbitMQ (Internal Service-to-Agent Orchestration):** Used inside a multi-component service (such as `nova-api` → `nova-scheduler` → `nova-compute`, or `neutron-server` → OVS/L3/DHCP agents). Compute and network agents do not expose public HTTP ports; instead, they maintain outbound connections to RabbitMQ and listen on their assigned queues.
+
+| RPC Mode | Behavior | How RabbitMQ Handles It | Real OpenStack Example |
+| :--- | :--- | :--- | :--- |
+| **`rpc.call`** *(Synchronous)* | **Request–Reply:** The sender pauses and waits until the remote worker finishes executing the function and returns a result (or times out). | Publishes to the target queue with a `reply_to` correlation ID; the worker sends the return value back via a temporary reply queue. | **`select_destinations`:** Asking `nova-scheduler` to evaluate hypervisors and return the selected host before booting. |
+| **`rpc.cast`** *(Asynchronous)* | **Fire-and-Forget:** The sender places the command onto the queue and immediately continues without waiting for completion or a return value. | Publishes the message to the target queue (`compute.<hostname>` or `q-agent-notifier-*`) with no reply queue; the worker updates **MariaDB** when done. | **`build_and_run_instance`:** Telling `nova-compute` on a hypervisor to boot a VM, or `neutron-server` telling OVS/DHCP agents to apply port rules. |
 
 ### Centralized Data Stores vs. Message Broker
 
@@ -143,8 +155,6 @@ OpenStack services are decoupled microservices that never call each other's data
 | **MariaDB (Galera)** | **Persistent State Database** | Relational state and metadata: users/projects (Keystone), VM instances/flavors (Nova), resource inventories (Placement), networks/subnets/ports/Floating IPs/security groups (Neutron), and image/volume metadata. | **Permanent** — backed by Docker volumes on disk (replicated across 3 controllers in `multinode`). |
 | **Memcached** | **In-Memory Cache** | Keystone Fernet tokens, catalog lookups, and Horizon session data to reduce MariaDB load. | **Volatile (RAM)** — automatically regenerated on expiry or restart. |
 | **Glance / Cinder / Ceph** | **Bulk Data Backends** | Actual binary disk images (Glance filesystem/Swift/Ceph) and VM block storage volumes (LVM/Ceph RBD). | **Permanent** — stored outside MariaDB on dedicated disks or Ceph OSDs. |
-
----
 
 ## 5. Heat vs. Terraform & Service Dependency Rules
 
