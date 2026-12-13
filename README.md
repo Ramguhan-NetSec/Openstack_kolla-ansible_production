@@ -91,7 +91,92 @@ OpenStack releases every **6 months** (`.1` in spring, `.2` in autumn) using alp
 
 ---
 
-## 4. Repository Structure & Guide Index
+## 3. OpenStack Release Naming (A to Z)
+
+OpenStack releases every **6 months** (`.1` in spring, `.2` in autumn) using alphabetical codenames:
+
+* **Cycle 1 (`2010` – `2022`, A → Z):** Started with **A**ustin (`2010.1`) and completed all 26 letters at **Z**ed (`2022.2`), named after cities/regions near OpenStack summits.
+* **Cycle 2 (`2023` – Present, A → Z Restart):** Restarted at **A** with `YYYY.1`/`YYYY.2` versioning—**A**ntelope (`2023.1`), **B**obcat (`2023.2`), **C**aracal (`2024.1`), **D**almatian (`2024.2`), **E**poxy (`2025.1`), **F**lamingo (`2025.2`), **G**azpacho (`2026.1`, SLURP), and **H**ibiscus (`2026.2`, deployed by Kolla-Ansible `23.0.x`).
+* **Upcoming Release (`2027.1` Indri):** Projected for **March 24, 2027** and designated as a **SLURP** (Skip Level Upgrade Release Process) release, allowing operators on `2026.1` Gazpacho to skip `2026.2` Hibiscus and upgrade directly to `2027.1` Indri.
+
+---
+
+## 4. End-to-End Architecture: Authentication, Messaging & VM Provisioning Flow
+
+OpenStack services are decoupled microservices that never call each other's databases directly. Instead, they coordinate through **REST APIs**, a **centralized RabbitMQ message bus**, a **shared MariaDB database**, and **Memcached**:
+
+```text
+[User: Horizon / CLI / Terraform]
+        │
+        ├── 1. Authenticate ──────────────► [Keystone] ──► Issues Fernet Token (cached in Memcached)
+        │
+        └── 2. POST /servers (with Token) ─► [nova-api] ──► Writes initial BUILD record to [MariaDB]
+                                                  │
+                                          3. RPC Call via [RabbitMQ]
+                                                  ▼
+                                           [nova-scheduler] ◄── Queries free vCPU/RAM/Disk ──► [Placement API]
+                                                  │
+                                          4. RPC Cast via [RabbitMQ] (to selected host)
+                                                  ▼
+                                           [nova-compute] (Hypervisor Host)
+                                             ├── 5. Downloads OS image ──────────► [Glance]
+                                             ├── 6. Requests port/IP/SG (RPC) ───► [Neutron] ──► Wires tap to OVS br-int
+                                             ├── 7. Attaches block volume (opt) ─► [Cinder]
+                                             └── 8. Boots KVM domain (libvirt) ──► Updates ACTIVE state in [MariaDB]
+```
+
+### Step-by-Step Provisioning Lifecycle
+1. **Authentication (`Keystone` + `Memcached`):** The client (Horizon, `openstack` CLI, or Terraform) sends credentials to **Keystone**, which verifies them against **MariaDB** and returns a scoped **Fernet token** plus the **Service Catalog** (endpoint URLs for Nova, Neutron, Glance, etc.). Subsequent API requests validate this token via **Memcached** without repeatedly querying MariaDB.
+2. **API Ingestion (`nova-api` + `MariaDB`):** The client sends a `POST /servers` request with the token, flavor ID, image ID, and network UUID to `nova-api`. After validating the token with Keystone, `nova-api` writes the initial instance record (`vm_state = building`) to **MariaDB** and publishes a scheduling request onto **RabbitMQ**.
+3. **Host Selection & Resource Claim (`nova-scheduler` + `Placement`):** `nova-scheduler` consumes the message from RabbitMQ and queries the **Placement** service (`placement-api`) for compute nodes matching the requested vCPUs, RAM, disk, and CPU traits. After filtering and weighing candidates, `nova-scheduler` claims the resource allocation in Placement and sends an asynchronous RPC cast through **RabbitMQ** to the chosen hypervisor's `nova-compute` queue.
+4. **Image, Network & Storage Wiring (`nova-compute` + `Glance` + `Neutron` + `Cinder`):**
+   * **Image:** `nova-compute` pulls the `qcow2`/`raw` image from **Glance** over HTTP and caches it locally on the compute node.
+   * **Networking:** `nova-compute` calls **Neutron** (`neutron-server`), which allocates a MAC/IP in MariaDB and dispatches RPC messages via **RabbitMQ** to the host's **OVS agent** and **DHCP agent** (`dnsmasq`) to plug a `tap` interface into `br-int` and apply security group rules.
+   * **Storage (Optional):** If booting from a persistent volume, `nova-compute` calls **Cinder** to attach the iSCSI/RBD block target.
+5. **Hypervisor Boot (`libvirt` / `KVM`):** `nova-compute` generates the libvirt XML definition, launches the KVM virtual machine, and updates the instance status to `ACTIVE` in **MariaDB**.
+
+### Centralized Data Stores vs. Message Broker
+
+| Component | Role in Cluster | What It Stores / Handles | Persistence |
+| :--- | :--- | :--- | :--- |
+| **RabbitMQ** | **Centralized Message Bus (RPC)** | Asynchronous task queues and RPC messages between `nova-api`, `nova-scheduler`, `nova-compute`, `neutron-server`, `neutron` agents, and `cinder`. | **Transient** — messages are deleted once acknowledged by the receiving worker. |
+| **MariaDB (Galera)** | **Persistent State Database** | Relational state and metadata: users/projects (Keystone), VM instances/flavors (Nova), resource inventories (Placement), networks/subnets/ports/Floating IPs/security groups (Neutron), and image/volume metadata. | **Permanent** — backed by Docker volumes on disk (replicated across 3 controllers in `multinode`). |
+| **Memcached** | **In-Memory Cache** | Keystone Fernet tokens, catalog lookups, and Horizon session data to reduce MariaDB load. | **Volatile (RAM)** — automatically regenerated on expiry or restart. |
+| **Glance / Cinder / Ceph** | **Bulk Data Backends** | Actual binary disk images (Glance filesystem/Swift/Ceph) and VM block storage volumes (LVM/Ceph RBD). | **Permanent** — stored outside MariaDB on dedicated disks or Ceph OSDs. |
+
+---
+
+## 5. Heat vs. Terraform & Service Dependency Rules
+
+### 5A. Heat vs. Terraform — Which One to Use and Why?
+
+| Criteria | OpenStack Heat | Terraform / OpenTofu (`openstack` provider) |
+| :--- | :--- | :--- |
+| **Execution Model** | Native OpenStack service running inside the control plane (`heat-api` / `heat-engine`). | External client-side CLI/CI-CD binary calling OpenStack REST APIs. |
+| **Template Language** | HOT (Heat Orchestration Template) in YAML. | HCL (HashiCorp Configuration Language). |
+| **State Tracking** | Stored inside OpenStack's MariaDB database (`heat` stack records). | Stored in an external state backend (S3/Swift/GitLab/local `.tfstate`) with drift detection (`terraform plan`). |
+| **Multi-Cloud & Ecosystem** | OpenStack-only. | Works identically across OpenStack, AWS, GCP, Kubernetes, pfSense, and DNS providers. |
+| **Native Auto-Scaling** | Integrates directly with **Aodh** alarms and **Ceilometer/Gnocchi** metrics to scale VMs automatically without external runners. | Requires external CI/CD triggers or custom webhooks to re-apply scaling changes. |
+
+**Which to Choose:**
+* **Use Terraform / OpenTofu as your primary IaC tool** for provisioning networks, routers, security groups, Floating IPs, and VMs—it provides `plan` previews before making changes, integrates cleanly into Git CI/CD pipelines, and transfers directly to public cloud and Kubernetes workflows.
+* **Use Heat specifically when** you need native OpenStack **auto-scaling groups** driven by Aodh/Ceilometer alarms, or when deploying OpenStack services that internally generate Heat stacks (such as **Magnum**).
+
+### 5B. Service Dependency Rules (What Must Stay Enabled?)
+
+A common misconception is that all default services must stay enabled even when unused. In Kolla-Ansible, dependencies fall into three tiers:
+
+1. **Mandatory Core Control Plane (Always Required):**
+   * **Keystone, MariaDB, RabbitMQ, Memcached:** Every OpenStack service depends on these four for authentication, state persistence, messaging, and token caching.
+   * **Placement (`placement-api`):** **Required by Nova.** Even though Placement is a separate service, disabling it prevents `nova-scheduler` from finding hypervisors or booting VMs.
+2. **Independent Core Services (Disable If Unused):**
+   * **Heat (`enable_heat`):** Core VM and network operations (`Nova`, `Neutron`, `Glance`, `Cinder`, `Horizon`) do **not** require Heat. You can disable Heat (`enable_heat: "no"`) unless you enable **Magnum** (which relies on Heat templates by default to provision Kubernetes clusters).
+   * **Horizon (`enable_horizon`):** Safe to disable on API-only or headless edge clusters managed exclusively via CLI/Terraform.
+3. **Conditional Dependencies for Optional Add-Ons:**
+   * **Barbican (`enable_barbican: "yes"`):** Required if you enable TLS/HTTPS listeners on **Octavia** load balancers or volume encryption in **Cinder**.
+   * **Ceilometer + Gnocchi (`enable_ceilometer: "yes"`, `enable_gnocchi: "yes"`):** Required if you enable **Aodh** auto-scaling or **CloudKitty** usage rating/billing.
+
+## 6. Repository Structure & Guide Index
 
 Use the guide matching your current task so steps never overlap:
 
@@ -110,7 +195,7 @@ Use the guide matching your current task so steps never overlap:
 
 ---
 
-## 5. First-Time Workstation Setup (Fresh Repo Initialization)
+## 7. First-Time Workstation Setup (Fresh Repo Initialization)
 
 *(If cloning an existing setup onto a second machine, follow `4. How to clone and run.md` instead.)*
 
@@ -137,7 +222,7 @@ kolla-genpwd
 
 ---
 
-## 6. Production Multi-Node Rack Deployment (`multinode`)
+## 8. Production Multi-Node Rack Deployment (`multinode`)
 
 Follow this workflow when deploying across physical rack servers (for single-node VMware lab deployment, proceed directly to `3. INSTALLING_OPENSTACK.md`):
 
