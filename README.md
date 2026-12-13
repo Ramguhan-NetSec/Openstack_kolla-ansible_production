@@ -13,6 +13,14 @@ Infrastructure-as-code repository for deploying and operating an **OpenStack 202
 * **Role:** It acts as an Infrastructure-as-a-Service (IaaS) control layer, letting admins and tenants provision resources on demand via a web dashboard (**Horizon**), CLI, REST APIs, or Terraform/Ansible.
 * **Modular Architecture:** Rather than a single monolithic kernel, independent services—such as **Nova** (compute), **Neutron** (networking), **Cinder**/**Swift** (storage), **Keystone** (identity), and **Glance** (images)—work together over message queues and APIs.
 
+### Governance, Origins & Release Milestones
+OpenStack is not owned by a single vendor. It is licensed under the **Apache License 2.0**, governed by the non-profit **Open Infrastructure Foundation** (formerly the OpenStack Foundation), and built by a global community alongside contributing companies such as Red Hat, Canonical, Mirantis, and Rackspace.
+
+* **July 2010 — Project Launch:** Founded as a joint open-source initiative combining **NASA's Nebula** compute platform and **Rackspace's Cloud Files** object storage.
+* **2012 – 2020 — Foundation Governance:** Transferred to the independent OpenStack Foundation in 2012, which expanded into the **Open Infrastructure Foundation** in 2020 to steward open-source cloud, container, and edge infrastructure projects.
+* **April 2026 — `2026.1` (Gazpacho):** Released as the 33rd major OpenStack version (and a SLURP milestone).
+* **Autumn 2026 — `2026.2` (Hibiscus):** Released as the 34th major version—the active release deployed in this repository via Kolla-Ansible `23.0.x`.
+
 ---
 
 ## 2. OpenStack Services, Observability & Ecosystem Stack
