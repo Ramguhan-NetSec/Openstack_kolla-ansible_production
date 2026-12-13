@@ -6,7 +6,12 @@ Infrastructure-as-code repository for deploying and operating an **OpenStack 202
 
 ## 1. What is OpenStack?
 
-**OpenStack** is an open-source cloud operating system that pools bare-metal compute, storage, and networking hardware into a self-service private cloud (IaaS). Users and automation tools provision virtual machines, virtual networks, routers, and block/object storage on demand through a web dashboard (**Horizon**), REST APIs, CLI, or Terraform/Ansible.
+**OpenStack** is an open-source **cloud operating system** (or cloud computing platform)—not a traditional OS like Windows or Linux that you install directly on a laptop to run everyday applications. Instead of managing a single machine's hardware, OpenStack runs on top of underlying Linux host OSes (such as Ubuntu 24.04) to pool and manage compute, storage, and networking resources across an entire data center.
+
+### How It Differs from a Traditional OS
+* **Scope:** A standard OS manages hardware on one server; OpenStack coordinates virtual machines, bare-metal servers, and containers across many hosts.
+* **Role:** It acts as an Infrastructure-as-a-Service (IaaS) control layer, letting admins and tenants provision resources on demand via a web dashboard (**Horizon**), CLI, REST APIs, or Terraform/Ansible.
+* **Modular Architecture:** Rather than a single monolithic kernel, independent services—such as **Nova** (compute), **Neutron** (networking), **Cinder**/**Swift** (storage), **Keystone** (identity), and **Glance** (images)—work together over message queues and APIs.
 
 ---
 
