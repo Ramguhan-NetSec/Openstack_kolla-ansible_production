@@ -15,22 +15,72 @@ Infrastructure-as-code repository for deploying and operating an **OpenStack 202
 
 ---
 
-## 2. Most-Used OpenStack Services & Their Purpose
+## 2. OpenStack Services, Observability & Ecosystem Stack
 
-| Service | Project Name | Core Purpose | Default in Kolla |
-| :--- | :--- | :--- | :--- |
-| **Identity** | **Keystone** | Central authentication, user/project/role management (RBAC), and service endpoint catalog. | Enabled |
-| **Compute** | **Nova** | Schedules and manages VM lifecycle on KVM/QEMU hypervisors. | Enabled |
-| **Placement** | **Placement** | Tracks hypervisor resource inventories (vCPU, RAM, disk) and allocations for Nova scheduling. | Enabled |
-| **Image** | **Glance** | Stores, registers, and serves bootable VM disk images (`qcow2`, `raw`, ISO). | Enabled |
-| **Networking** | **Neutron** | Software-defined networking: provider/VXLAN networks, virtual routers, NAT, Floating IPs, and security groups via Open vSwitch. | Enabled |
-| **Dashboard** | **Horizon** | Web-based UI for administrators and tenants to manage cloud resources and view network topologies. | Enabled |
-| **Orchestration** | **Heat** | Template-based infrastructure orchestration for launching multi-VM/network stacks automatically. | Enabled |
-| **Block Storage** | **Cinder** | Persistent block volumes (LVM, Ceph RBD, SAN) attached to VMs like virtual hard drives. | Optional (`no`) |
-| **Object Storage** | **Swift** | Distributed, eventually consistent REST object/blob storage (similar to Amazon S3). | Optional (`no`) |
-| **Load Balancer** | **Octavia** | Spins up dedicated Amphora load-balancer VMs to distribute traffic across backend instances. | Optional (`no`) |
+### 2A. Core & Advanced OpenStack Services
+
+Core services are enabled automatically by Kolla-Ansible (`enable_openstack_core: true`), while advanced infrastructure services are toggled on in `/etc/kolla/globals.yml` as needed:
+
+| Category | Service | Project Name | Core Purpose | Default in Kolla (`globals.yml`) |
+| :--- | :--- | :--- | :--- | :--- |
+| **Core** | **Identity** | **Keystone** | Central authentication, user/project/role management (RBAC), and service endpoint catalog. | Enabled |
+| **Core** | **Compute** | **Nova** | Schedules and manages VM lifecycle on KVM/QEMU hypervisors. | Enabled |
+| **Core** | **Placement** | **Placement** | Tracks hypervisor resource inventories (vCPU, RAM, disk) and allocations for Nova scheduling. | Enabled |
+| **Core** | **Image** | **Glance** | Stores, registers, and serves bootable VM disk images (`qcow2`, `raw`, ISO). | Enabled |
+| **Core** | **Networking** | **Neutron** | Software-defined networking: provider/VXLAN networks, virtual routers, NAT, Floating IPs, and security groups. | Enabled |
+| **Core** | **Dashboard** | **Horizon** | Classic Django-based web UI for admins and tenants to manage cloud resources and network topologies. | Enabled |
+| **Core** | **Orchestration** | **Heat** | Template-based infrastructure orchestration for launching multi-VM/network stacks and auto-scaling. | Enabled |
+| **Storage** | **Block Storage** | **Cinder** | Persistent block volumes (LVM, Ceph RBD, SAN) attached to VMs like virtual hard drives. | Optional (`enable_cinder: "no"`) |
+| **Storage** | **Object Storage** | **Swift** | Distributed, eventually consistent REST object/blob storage (similar to Amazon S3). | Optional (`enable_swift: "no"`) |
+| **Storage** | **Shared File Systems** | **Manila** | Provisioned shared file storage (NFS, CephFS) mounted concurrently across multiple VMs (similar to AWS EFS). | Optional (`enable_manila: "no"`) |
+| **Networking** | **Load Balancer** | **Octavia** | Spins up dedicated Amphora load-balancer VMs to distribute L4/L7 traffic across backend instances. | Optional (`enable_octavia: "no"`) |
+| **Networking** | **DNS-as-a-Service** | **Designate** | Automates DNS zones and records for Neutron Floating IPs and instance hostnames. | Optional (`enable_designate: "no"`) |
+| **Containers** | **Container Infra** | **Magnum** | Provisions and manages production Kubernetes clusters on OpenStack VMs or bare metal using Cluster API / Heat. | Optional (`enable_magnum: "no"`) |
+| **Security** | **Key Manager** | **Barbican** | Securely stores TLS certificates, encryption keys, and secrets (required for Octavia HTTPS and Cinder encryption). | Optional (`enable_barbican: "no"`) |
+| **Hardware** | **Bare Metal** | **Ironic** | Provisions physical rack servers directly via IPMI/Redfish and PXE without a hypervisor layer. | Optional (`enable_ironic: "no"`) |
+| **Database** | **Database-as-a-Service** | **Trove** | Automates provisioning, backups, and replication for relational and NoSQL databases (MariaDB, PostgreSQL, Redis). | Optional (`enable_trove: "no"`) |
+| **Resilience** | **Instance HA** | **Masakari** | Detects compute host or VM failures and automatically evacuates/restarts affected instances on healthy hosts. | Optional (`enable_masakari: "no"`) |
+| **Dashboard** | **Modern Web UI** | **Skyline** | Next-generation React/FastAPI web console complementing or replacing Horizon in modern OpenStack clouds. | Optional (`enable_skyline: "no"`) |
 
 ---
+
+### 2B. Telemetry, Cost Rating (Billing) & Observability Tools
+
+Kolla-Ansible deploys both **native OpenStack metering/rating services** (used for usage tracking, auto-scaling, and showback/chargeback) and **third-party open-source observability tools** (used for cluster health monitoring and centralized log analysis):
+
+| Type | Tool / Service | Role & Purpose | Default in Kolla (`globals.yml`) |
+| :--- | :--- | :--- | :--- |
+| **OpenStack Metering** | **Ceilometer** | Collects and normalizes resource usage meters (vCPU hours, RAM, disk I/O, network traffic, volume GB) across OpenStack services. | Optional (`enable_ceilometer: "no"`) |
+| **OpenStack Time-Series** | **Gnocchi** | High-scale time-series database designed to store, index, and aggregate Ceilometer resource metrics efficiently. | Optional (`enable_gnocchi: "no"`) |
+| **OpenStack Alarming** | **Aodh** | Evaluates metric thresholds from Gnocchi/Prometheus and triggers webhooks or Heat auto-scaling policies. | Optional (`enable_aodh: "no"`) |
+| **OpenStack Cost Rating** | **CloudKitty** | **Rating-as-a-Service** engine that maps Ceilometer/Gnocchi or Prometheus usage metrics to pricing rules (hashmap/scripts) to calculate tenant costs for **showback and chargeback**. *(External ERP/billing tools handle tax and invoicing.)* | Optional (`enable_cloudkitty: "no"`) |
+| **Third-Party Monitoring** | **Prometheus** | Non-OpenStack time-series monitoring server deployed by Kolla to scrape host (`node_exporter`), container (`cAdvisor`), MariaDB, RabbitMQ, HAProxy, and OpenStack exporter metrics. | Optional (`enable_prometheus: "no"`) |
+| **Third-Party Dashboards** | **Grafana** | Non-OpenStack visualization UI querying Prometheus (and Gnocchi) to display hypervisor load, API latency, and service health dashboards. | Optional (`enable_grafana: "no"`) |
+| **Third-Party Logging** | **Fluentd & OpenSearch** | Non-OpenStack centralized logging pipeline: **Fluentd** collects container logs from every node and ships them to **OpenSearch** for indexing and troubleshooting. | `fluentd: "yes"` / `opensearch: "no"` |
+
+---
+
+### 2C. Automation & Infrastructure-as-Code (IaC) on OpenStack
+
+In production private clouds, engineers rarely build tenant workloads manually through the Horizon GUI—instead combining **Terraform/OpenTofu** for cloud resource lifecycle and **Ansible** for deployment and OS configuration:
+
+| Tool | Layer / Scope | How It Is Used with OpenStack | Best Use Case |
+| :--- | :--- | :--- | :--- |
+| **Ansible** (`kolla-ansible` & `openstack.cloud`) | **Cloud Deployment & Day-2 Configuration** | **Kolla-Ansible** deploys and upgrades the OpenStack control/data plane itself; the **`openstack.cloud`** Ansible collection configures guest OS packages, users, and services over SSH. | Deploying OpenStack clusters and managing software configuration inside VMs. |
+| **Terraform / OpenTofu** (`terraform-provider-openstack`) | **Declarative Tenant Provisioning (IaC)** | Calls OpenStack REST APIs (Keystone, Neutron, Nova, Cinder) to create networks, routers, security groups, Floating IPs, and VMs while tracking resource state in `.tfstate`. | Repeatable multi-tier environments, CI/CD pipelines, and multi-cloud parity. |
+| **OpenStack Heat** | **Native OpenStack Orchestration** | Uses YAML Heat Orchestration Templates (HOT) stored inside OpenStack without external state files; integrates directly with **Aodh/Ceilometer** for native VM auto-scaling. | Event-driven auto-scaling groups and self-contained OpenStack templates. |
+| **Cloud-init & Packer** | **VM Bootstrapping & Golden Images** | **Cloud-init** runs inside guest VMs on first boot to inject SSH keys, network configs, and startup scripts from Nova metadata; **Packer** builds pre-hardened `qcow2` images and uploads them to Glance. | Fast VM boot times and zero-touch instance initialization. |
+
+---
+
+### 2D. Other Essential Production Infrastructure Pillars
+
+Beyond the OpenStack API services above, a production private cloud typically relies on four foundational components:
+
+1. **Software-Defined Storage Backend (Ceph):** Production clusters usually integrate an external or hyperconverged **Ceph** cluster providing replicated/erasure-coded storage across **Cinder** (RBD block volumes), **Nova** (shared ephemeral disks enabling live VM migration), **Manila** (CephFS), and **RGW** (S3-compatible object storage).
+2. **Virtual Networking Data Plane (OVS / OVN):** **Open vSwitch (OVS)** or **OVN (Open Virtual Network)** handles L2/L3 virtual switching, VXLAN/Geneve overlay tunnels, and Distributed Virtual Routing (DVR) so East-West VM traffic routes directly on compute hosts without bottlenecking central network nodes.
+3. **Control-Plane High Availability (HAProxy + Keepalived + Galera + RabbitMQ):** Multi-node deployments (`multinode`) run 3 controller nodes where **Keepalived** manages the floating Virtual IP (`kolla_internal_vip_address`), **HAProxy** load-balances API traffic, **MariaDB Galera** provides synchronous multi-master database clustering, and **RabbitMQ** handles inter-service RPC messaging.
+4. **TLS Encryption & Identity Federation:** Production deployments enable internal and external TLS certificates (`kolla_enable_tls_external` / `kolla_enable_tls_internal`) and connect **Keystone** to corporate LDAP/Active Directory or OpenID Connect (OIDC) for single sign-on.
 
 ## 3. OpenStack Release Naming (A to Z)
 
