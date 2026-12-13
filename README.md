@@ -242,66 +242,226 @@ kolla-genpwd
 
 ## 8. Production Multi-Node Rack Deployment (`multinode`)
 
-Follow this workflow when deploying across physical rack servers (for single-node VMware lab deployment, proceed directly to `3. INSTALLING_OPENSTACK.md`):
+Follow this workflow when deploying across physical rack servers (for single-node VMware lab deployment, follow `3. INSTALLING_OPENSTACK.md` instead).
 
-### A. Prepare Target Rack Nodes
-1. **OS & Python:** Install Ubuntu 24.04 LTS or Rocky Linux 9 on each target node with Python 3 installed.
-2. **SSH Key-Based Auth & Sudo:** Generate an Ed25519 SSH keypair on the deployment workstation and copy the public key to every rack node (`ssh-copy-id user@<node-ip>`). Key-based login authenticates cryptographically without sending passwords over the network, and temporary `NOPASSWD: ALL` sudo allows Ansible to configure Docker, kernel modules, and Open vSwitch non-interactively.
-3. **Dual NICs / Bonding:** Configure a management interface (or LACP `bond0`) with a static management IP, and leave the external provider interface (`neutron_external_interface`) `UP` with no IP address for Open vSwitch `br-ex`.
-4. **Storage:** Provide raw unformatted disks for Ceph OSDs or a `cinder-volumes` LVM volume group for Cinder block storage.
+---
 
-### B. Configure `multinode` & `/etc/kolla/globals.yml`
-1. Assign server IPs to `[control]` (3 nodes recommended for HA), `[network]`, `[compute]`, and `[storage]` in `multinode`, then test reachability:
-   ```bash
-   source venv/bin/activate
-   ansible -i multinode all -m ping
-   ```
-2. Set production HA and network parameters in `/etc/kolla/globals.yml`:
-   ```yaml
-   kolla_base_distro: "ubuntu"
-   openstack_release: "2026.2"
-   kolla_internal_vip_address: "<UNUSED_MANAGEMENT_VIP>"
-   network_interface: "<MGMT_NIC_OR_BOND0>"
-   neutron_external_interface: "<EXTERNAL_NIC>"
-   enable_haproxy: "yes"
-   enable_cinder: "yes"
-   enable_cinder_backend_lvm: "yes"
-   ```
+### A. Prepare Target Rack Nodes (Run on Each Server)
 
-### C. Deploy & Sync Config Changes
+Before running Kolla-Ansible from your deployment workstation, prepare every controller, network, compute, and storage server:
+
+#### 1. Verify OS & Python 3
+Install Ubuntu 24.04 LTS or Rocky Linux 9 on each server and confirm Python 3 is available (Ansible requires Python 3 on target nodes to run automation modules):
 ```bash
-# 4-stage production deployment pipeline
-kolla-ansible bootstrap-servers -i multinode
-kolla-ansible prechecks -i multinode
-kolla-ansible deploy -i multinode
-kolla-ansible post-deploy -i multinode
+# Check OS version and confirm Python 3 is installed
+cat /etc/os-release | grep PRETTY_NAME
+python3 --version
+```
 
-# Day-2 reconfiguration & Git sync
+#### 2. Set Up SSH Key Authentication & Temporary Passwordless `sudo`
+Ansible connects to every rack server over SSH to install packages and configure containers. Using an **SSH cryptographic key pair** lets Ansible log in securely without typing passwords, while `NOPASSWD: ALL` lets `sudo` run without pausing for an interactive password prompt:
+```bash
+# --- Run on your DEPLOYMENT WORKSTATION ---
+# Generate an Ed25519 SSH key pair (skips if you already have one)
+test -f ~/.ssh/id_ed25519 || ssh-keygen -t ed25519 -f ~/.ssh/id_ed25519
+
+# Copy your PUBLIC key (~/.ssh/id_ed25519.pub) to each target rack server
+# You will enter the server's password once here; after this, SSH uses your private key automatically
+ssh-copy-id net-admin@<NODE_MGMT_IP>
+
+# Test key-based login and grant passwordless sudo on the target server (-t allocates a terminal for sudo)
+ssh -t net-admin@<NODE_MGMT_IP> 'echo "net-admin ALL=(ALL) NOPASSWD: ALL" | sudo tee /etc/sudoers.d/net-admin && sudo chmod 440 /etc/sudoers.d/net-admin'
+```
+
+#### 3. Configure Dual Network Interfaces (Management NIC + Unnumbered External NIC)
+Every network/compute node needs two network paths: one with a static IP for management/API traffic, and a second interface left **without an IP** so Open vSwitch (`br-ex`) can take Layer 2 ownership of external traffic:
+```bash
+# --- Run on each TARGET RACK SERVER ---
+# 1. Check exact physical NIC names on the server (e.g., ens3/ens4 or eno1/eno2)
+ip -br a
+
+# 2. Configure static management IP and unnumbered external NIC via Netplan (Ubuntu 24.04)
+cat << 'EOF' | sudo tee /etc/netplan/01-openstack-rack.yaml
+network:
+  version: 2
+  ethernets:
+    # Management NIC: static IP for SSH, OpenStack APIs, MariaDB, and RabbitMQ
+    ens3:
+      dhcp4: false
+      addresses:
+        - <NODE_MGMT_IP>/24
+      routes:
+        - to: default
+          via: <MGMT_GATEWAY_IP>
+      nameservers:
+        addresses:
+          - 8.8.8.8
+          - 1.1.1.1
+    # External / Provider NIC: link UP at Layer 2 with NO IP (used by OVS br-ex)
+    ens4:
+      dhcp4: false
+      dhcp6: false
+EOF
+
+# Restrict file permissions (Netplan requires 600) and apply network settings
+sudo chmod 600 /etc/netplan/01-openstack-rack.yaml
+sudo netplan apply
+
+# Map the server's own hostname to its management IP (prevents RabbitMQ epmd 127.0.1.1 startup errors)
+sudo sed -i "/$(hostname)/d" /etc/hosts
+echo "<NODE_MGMT_IP> $(hostname)" | sudo tee -a /etc/hosts
+```
+
+#### 4. Prepare Storage Disks (Cinder LVM or Ceph)
+On `[storage]` nodes, prepare your secondary data disk (`/dev/sdb`, never your OS disk `/dev/sda`):
+```bash
+# --- Run on TARGET STORAGE NODES ---
+# List all block devices to verify which disk is empty (e.g., /dev/sdb)
+lsblk
+
+# Option A: Create an LVM Volume Group for Cinder Block Storage (must be named "cinder-volumes")
+sudo pvcreate /dev/sdb                  # Initialize /dev/sdb as an LVM Physical Volume
+sudo vgcreate cinder-volumes /dev/sdb   # Create the Volume Group Cinder uses to carve VM disks
+sudo vgs                                # Confirm "cinder-volumes" appears with free capacity
+
+# Option B: For Ceph OSDs, leave the disk completely raw (no partitions or filesystems)
+# sudo wipefs -a /dev/sdb               # Clears old partition signatures on a dedicated data disk
+```
+
+---
+
+### B. Configure `multinode` Inventory & `/etc/kolla/globals.yml`
+
+#### 1. Assign Server IPs in `multinode` & Test Connectivity
+Edit `multinode` in your repository folder and place each server's management IP under `[control]` (3 nodes recommended for HA), `[network]`, `[compute]`, and `[storage]`, then test Ansible connectivity from your workstation:
+```bash
+# Activate the Python virtual environment so "ansible" and "kolla-ansible" commands are in your PATH
+source venv/bin/activate
+
+# Ping every server listed in "multinode" over SSH to verify keys, Python 3, and network reachability
+ansible -i multinode all -m ping
+```
+
+#### 2. Configure Production Settings in `/etc/kolla/globals.yml`
+In `/etc/kolla/globals.yml`, lines starting with **`#` are commented out, which means Kolla-Ansible uses its built-in default value** (nothing was changed from default—`#` does **not** automatically mean disabled).
+
+* **Core Services Enabled by Default (`"yes"` even when commented with `#`):** `keystone`, `glance`, `placement`, `nova`, `neutron`, `heat`, `horizon`, `mariadb`, `rabbitmq`, `memcached`, and `fluentd` are all enabled automatically via `enable_openstack_core: "yes"`.
+* **Optional Services Disabled by Default (`"no"` when commented with `#`):** Add-on services like `cinder`, `ceph`, `octavia`, `magnum`, `barbican`, `prometheus`, and `grafana` stay off unless you uncomment them and set `"yes"`.
+
+```yaml
+# ==============================================================================
+# 1. Core Cluster & Network Settings (Must Be Explicitly Set)
+# ==============================================================================
+kolla_base_distro: "ubuntu"                         # Base Linux OS on rack nodes ("ubuntu" or "rocky")
+openstack_release: "2026.2"                         # OpenStack version matching Kolla-Ansible 23.0.x
+kolla_internal_vip_address: "<UNUSED_MGMT_VIP>"     # Unused Virtual IP on management subnet (floats between controllers)
+network_interface: "ens3"                           # Management NIC (or "bond0") carrying internal API/DB traffic
+neutron_external_interface: "ens4"                  # Dedicated unnumbered NIC bridged into Open vSwitch br-ex
+enable_haproxy: "yes"                               # Keepalived + HAProxy load-balance APIs across multi-node controllers
+
+# ==============================================================================
+# 2. Core OpenStack Services — ENABLED BY DEFAULT (Commented "#" = Default "yes")
+# ==============================================================================
+# You do NOT need to uncomment these unless you want to disable one (e.g., enable_heat: "no"):
+# enable_openstack_core: "yes"
+# enable_keystone: "yes"
+# enable_glance: "yes"
+# enable_placement: "yes"
+# enable_nova: "yes"
+# enable_neutron: "yes"
+# enable_heat: "yes"
+# enable_horizon: "yes"
+# enable_mariadb: "yes"
+# enable_rabbitmq: "yes"
+# enable_memcached: "yes"
+# enable_fluentd: "yes"
+
+# ==============================================================================
+# 3. Optional Production Add-Ons — DISABLED BY DEFAULT (Uncomment to Enable)
+# ==============================================================================
+enable_cinder: "yes"                                # Enable Cinder persistent block storage service
+enable_cinder_backend_lvm: "yes"                    # Use the "cinder-volumes" LVM group created in Part A
+# enable_ceph: "yes"                                # Enable Ceph distributed storage backend
+# enable_octavia: "yes"                             # Enable Load-Balancer-as-a-Service (requires Barbican)
+# enable_barbican: "yes"                            # Enable Key/Certificate Manager
+# enable_magnum: "yes"                              # Enable Kubernetes Cluster-as-a-Service (uses Heat)
+# enable_prometheus: "yes"                          # Enable Prometheus metrics monitoring
+# enable_grafana: "yes"                             # Enable Grafana dashboards
+```
+
+---
+
+### C. Deploy & Sync Config Changes (Explained Step-by-Step)
+
+Run these commands from your repository directory on the deployment workstation:
+
+```bash
+# 1. Activate the isolated Python virtual environment containing kolla-ansible
+source venv/bin/activate
+
+# 2. Bootstrap all target nodes listed in "multinode" (-i specifies the inventory file)
+# Installs Docker Engine, Python Docker SDK, kernel modules, and creates the internal "kolla" user
+kolla-ansible bootstrap-servers -i multinode
+
+# 3. Run pre-deployment safety checks before touching running services
+# Verifies free TCP ports, VIP availability, NIC names, disk space, and YAML syntax
+kolla-ansible prechecks -i multinode
+
+# 4. Pull OpenStack 2026.2 container images and start all configured services across the rack
+kolla-ansible deploy -i multinode
+
+# 5. Generate /etc/kolla/admin-openrc.sh and /etc/kolla/clouds.yaml on your workstation
+# These files store your admin auth URL, username, and password so you can run "openstack" CLI commands
+kolla-ansible post-deploy -i multinode
+```
+
+#### Day-2 Reconfiguration & Syncing Changes to GitHub
+Whenever you edit `/etc/kolla/globals.yml` later (for example, enabling `enable_grafana: "yes"`):
+```bash
+# 1. Apply the updated /etc/kolla/globals.yml settings to the running OpenStack cluster without rebuilding everything
 kolla-ansible reconfigure -i multinode
+
+# 2. Copy the live /etc/kolla/globals.yml back into your local Git repository folder
 cp /etc/kolla/globals.yml .
+
+# 3. Stage the updated config and inventory files for Git tracking
 git add globals.yml multinode
+
+# 4. Save a local snapshot (commit) with a clear description of what changed
 git commit -m "Update production globals.yml and multinode inventory"
+
+# 5. Push your commit to GitHub
+# "env -u ..." temporarily unsets VS Code's GUI credential helper variables so Git prompts cleanly in the terminal
 env -u VSCODE_GIT_ASKPASS_MAIN -u VSCODE_GIT_ASKPASS_NODE -u GIT_ASKPASS git push
 ```
 
-### D. Post-Deployment SSH & Access Hardening (Production Best Practices)
-Once `kolla-ansible deploy` and `post-deploy` succeed across your rack nodes, apply these four controls to harden remote access:
+---
 
-1. **Use a Passphrase-Protected Deployment Key with `ssh-agent`:**
-   Protect the workstation private key with a passphrase on disk and load it into memory only during maintenance windows:
+### D. Post-Deployment SSH & Access Hardening (Production Best Practices)
+
+Key-based SSH is much safer than password login, but leaving unencrypted keys or `NOPASSWD: ALL` on personal accounts creates risk if a workstation is compromised. Once deployment finishes, apply these four hardening steps:
+
+1. **Protect Your Workstation Private Key with a Passphrase (`ssh-agent`):**
+   Adding a passphrase encrypts the private key file on disk; `ssh-agent` holds the unlocked key in RAM temporarily during your terminal session so you only type the passphrase once:
    ```bash
+   # Generate a passphrase-protected production key (enter a strong passphrase when prompted)
    ssh-keygen -t ed25519 -f ~/.ssh/id_ed25519_prod
+
+   # Start the background SSH agent and load your key into memory for this session
    eval "$(ssh-agent -s)"
    ssh-add ~/.ssh/id_ed25519_prod
    ```
-2. **Disable SSH Password Authentication on All Rack Nodes:**
-   After verifying key-based login works, turn off password logins so attackers cannot brute-force accounts over SSH. On Ubuntu 24.04, place the drop-in file at `01-ssh-hardening.conf` so it takes precedence over `50-cloud-init.conf`:
+2. **Disable Password Logins over SSH on Every Rack Server:**
+   Once key-based login is confirmed working, turn off SSH password authentication so attackers on the network cannot brute-force passwords:
    ```bash
+   # Create a high-priority SSH config override (01- runs before Ubuntu's 50-cloud-init.conf)
    echo -e "PasswordAuthentication no\nPubkeyAuthentication yes" | sudo tee /etc/ssh/sshd_config.d/01-ssh-hardening.conf
+
+   # Verify the active SSH daemon setting reports "passwordauthentication no" before reloading
    sudo sshd -T | grep -i passwordauthentication
    sudo systemctl reload ssh
    ```
-3. **Restrict Port `22` to the Bastion / Management Subnet:**
-   Configure `ListenAddress <NODE_MGMT_IP>` in `/etc/ssh/sshd_config.d/01-ssh-hardening.conf` so `sshd` listens only on the management NIC, and allow TCP port `22` exclusively from your bastion or deployment workstation IP via host firewall (`ufw`/`firewalld`) and switch ACLs.
+3. **Restrict Port `22` to the Management Subnet / Bastion Host:**
+   Add `ListenAddress <NODE_MGMT_IP>` to `/etc/ssh/sshd_config.d/01-ssh-hardening.conf` so `sshd` listens only on the internal management NIC, and use firewall/ACL rules to allow SSH port `22` exclusively from your bastion or deployment workstation IP.
 4. **Scope `NOPASSWD` Sudo to Automation Accounts Only:**
-   During `bootstrap-servers`, Kolla-Ansible creates an internal `kolla` user with a dedicated SSH keypair (stored in `/etc/kolla/passwords.yml`) for day-2 lifecycle runs. Remove `NOPASSWD: ALL` from personal engineer accounts after deployment so interactive administrative commands require a password.
+   During `bootstrap-servers`, Kolla-Ansible creates a dedicated `kolla` user with an auto-generated SSH key (stored in `/etc/kolla/passwords.yml`) for day-2 playbooks. Remove `/etc/sudoers.d/net-admin` from personal engineer accounts after deployment so interactive administrative commands require a password.
