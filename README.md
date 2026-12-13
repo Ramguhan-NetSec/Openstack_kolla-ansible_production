@@ -235,6 +235,9 @@ kolla-ansible install-deps
 sudo mkdir -p /etc/kolla && sudo chown $USER:$USER /etc/kolla
 cp -r venv/share/kolla-ansible/etc_examples/kolla/* /etc/kolla/
 kolla-genpwd
+
+> **Credential Rule:** Run `kolla-genpwd` **only once** when initializing a new cluster. Each cluster gets its own unique `/etc/kolla/passwords.yml` (kept out of Git via `.gitignore`). Do not re-run `kolla-genpwd` after `kolla-ansible deploy` finishes, as regenerating passwords will break authentication between running containers.
+
 ```
 *Verification:* `pip show kolla-ansible` outputs version `23.0.x` without a `.dev` suffix.
 
@@ -465,3 +468,45 @@ Key-based SSH is much safer than password login, but leaving unencrypted keys or
    Add `ListenAddress <NODE_MGMT_IP>` to `/etc/ssh/sshd_config.d/01-ssh-hardening.conf` so `sshd` listens only on the internal management NIC, and use firewall/ACL rules to allow SSH port `22` exclusively from your bastion or deployment workstation IP.
 4. **Scope `NOPASSWD` Sudo to Automation Accounts Only:**
    During `bootstrap-servers`, Kolla-Ansible creates a dedicated `kolla` user with an auto-generated SSH key (stored in `/etc/kolla/passwords.yml`) for day-2 playbooks. Remove `/etc/sudoers.d/net-admin` from personal engineer accounts after deployment so interactive administrative commands require a password.
+
+   ### E. Post-Deployment Identity & Credential Management
+
+During `kolla-ansible deploy`, Kolla creates a default bootstrap `admin` account using the random `keystone_admin_password` inside `/etc/kolla/passwords.yml`. In production, use that account only for initial setup, then create named admin accounts for engineers and lock down `passwords.yml`:
+
+#### 1. Create a Personal Admin User (CLI or Horizon GUI)
+After running `kolla-ansible post-deploy`, create your own admin account with a password you choose:
+
+**Option A — Using the OpenStack CLI (Fastest):**
+```bash
+# 1. Load the generated bootstrap admin credentials
+source /etc/kolla/admin-openrc.sh
+
+# 2. Create a personal admin user (prompts securely for your chosen password)
+openstack user create --domain default --password-prompt ram
+
+# 3. Grant the "admin" role on the "admin" project to your new user
+openstack role add --project admin --user ram admin
+
+# 4. Verify your new user appears in Keystone
+openstack user list
+```
+
+**Option B — Using the Horizon Web Dashboard:**
+1. Print the initial bootstrap password once:
+   ```bash
+   grep '^keystone_admin_password:' /etc/kolla/passwords.yml
+   ```
+2. Sign in to Horizon (`http://<VIP_OR_NODE_IP>`) as `admin`.
+3. Navigate to **Identity → Users → Create User**, enter your username (`ram`) and chosen password, select **Primary Project:** `admin`, assign **Role:** `admin`, and click **Create User**.
+4. Log out of `admin` and sign back in with your personal account.
+
+#### 2. Protect `/etc/kolla/passwords.yml` on the Deployment Workstation
+Because `/etc/kolla/passwords.yml` holds internal database, RabbitMQ, and service passwords in plaintext, restrict file permissions or encrypt it with Ansible Vault:
+```bash
+# Restrict file permissions so only your workstation user can read or write it
+chmod 600 /etc/kolla/passwords.yml
+
+# (Optional) Encrypt passwords.yml with a master vault password for team sharing
+# ansible-vault encrypt /etc/kolla/passwords.yml
+# kolla-ansible reconfigure -i multinode --ask-vault-pass
+```
