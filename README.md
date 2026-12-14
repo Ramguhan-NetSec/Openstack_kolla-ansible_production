@@ -201,19 +201,11 @@ Use the guide matching your current task so steps never overlap:
 
 | File / Path | Purpose | Tracked in Git? |
 | :--- | :--- | :--- |
-| `README.md` | Cloud overview, repository index, first-time workstation setup, and production `multinode` rack deployment. | Yes |
-| `2. VMWARE_SINGLE_NODE_SETUP.md` | VMware Workstation VM hardware sizing, dual-NIC setup (`ens33`/`ens34`), and Ubuntu 24.04.5 OS installation. | Yes |
-| `3. INSTALLING_OPENSTACK.md` | Single-node (`all-in-one`) Kolla-Ansible deployment, root-cause fixes, verification commands, and recovery. | Yes |
-| `4. HOW TO CLONE AND RUN.md` | Quickstart guide for cloning this repo onto another workstation and deploying to a VM with any static IP. | Yes |
-| `5. OPENSTACK_NETWORKING_LAB.md` | 20-topic practical networking lab (Horizon GUI → Under-the-Hood → Terraform IaC). | Yes |
-| `6. UNDER_THE_HOOD_INSPECTION.md` | Read-only inspection cheat sheet for MariaDB, RabbitMQ, Memcached, OVS, namespaces, and live logs. | Yes |
-| `terraform-lab/` | Terraform IaC configuration recreating the multi-subnet OpenStack networking lab declaratively. | Yes (Code only) |
-| `all-in-one` | Single-node inventory targeting the lab VM over SSH (`net-admin`). | Yes |
-| `multinode` | Multi-node inventory mapping physical rack servers (`control`, `network`, `compute`, `storage`). | Yes |
-| `globals.yml` | Sanitized working copy of `/etc/kolla/globals.yml` (interfaces, VIP/IP, release tag, enabled services). | Yes |
-| `.gitignore` | Blocks local Python virtual environments (`venv/`), Terraform state/plugins, and plaintext secrets (`passwords.yml`) from Git. | Yes |
-| `venv/` | Local Python virtual environment holding `kolla-ansible`, `ansible-core`, and `python-openstackclient`. | No (Local only) |
-| `/etc/kolla/passwords.yml` | Auto-generated cryptographic passwords and SSH keys for internal OpenStack services. | No (Never commit) |
+| `multinode` | Ansible inventory mapping target rack servers to OpenStack roles (`control`, `network`, `compute`, `storage`). | Yes |
+| `globals.yml` | Working copy of `/etc/kolla/globals.yml` defining network interfaces, VIP, release tag, and enabled services. | Yes |
+| `.gitignore` | Blocks local Python virtual environments (`venv/`) and sensitive secrets (`passwords.yml`) from being committed. | Yes |
+| `venv/` | Isolated Python virtual environment holding `kolla-ansible` and `ansible-core`. | **No** (Local only) |
+| `/etc/kolla/passwords.yml` | Auto-generated cryptographic passwords and SSH keys for all OpenStack internal services. | **No** (Never commit) |
 
 ---
 
@@ -337,10 +329,28 @@ sudo vgs                                # Confirm "cinder-volumes" appears with 
 
 ---
 
-### B. Configure `multinode` Inventory & `/etc/kolla/globals.yml`
+## Part 2: Production Rack Deployment (Next Steps)
 
-#### 1. Assign Server IPs in `multinode` & Test Connectivity
-Edit `multinode` in your repository folder and place each server's management IP under `[control]` (3 nodes recommended for HA), `[network]`, `[compute]`, and `[storage]`, then test Ansible connectivity from your workstation:
+Follow these steps once rack hardware, management IPs, and switch VLANs are provisioned.
+
+### 2.1 Prepare Target Rack Servers
+Run these checks on every controller, network, compute, and storage node:
+1. **OS & Python:** Install a clean supported Linux OS (Ubuntu 24.04 LTS or Rocky Linux 9) with Python 3 installed.
+2. **Passwordless SSH & Sudo:** From the deployment host, copy your SSH public key to every target node (`ssh-copy-id user@<node-ip>`) and configure passwordless `sudo` (`NOPASSWD: ALL`) for the deployment user.
+3. **Dual Network Interfaces:**
+   * **Management/Internal Interface (e.g., `ens3` / `eno1`):** Configured with a static IP on the internal management subnet.
+   * **Neutron External/Provider Interface (e.g., `ens4` / `eno2`):** Link `UP`, **no IP address assigned** (used by Open vSwitch `br-ex` for external/floating IP traffic).
+4. **Storage Preparation:**
+   * **Ceph:** Attach unformatted raw block devices (no partitions or filesystems).
+   * **Cinder LVM:** Create an LVM volume group named `cinder-volumes` on dedicated disks.
+
+### 2.2 Configure `multinode` Inventory & Verify Connectivity
+Edit `multinode` and assign your server IPs under their respective groups:
+* `[control]` — API services, MariaDB Galera, RabbitMQ, Keystone, Glance, Horizon (3 nodes recommended for production HA).
+* `[network]` — Neutron L3/DHCP agents and external gateway routing.
+* `[compute]` — KVM/QEMU hypervisors hosting tenant VMs.
+* `[storage]` — Cinder volume nodes or Ceph OSD nodes.
+
 ```bash
 # Activate the Python virtual environment so "ansible" and "kolla-ansible" commands are in your PATH
 source venv/bin/activate
@@ -356,51 +366,30 @@ In `/etc/kolla/globals.yml`, lines starting with **`#` are commented out, which 
 * **Optional Services Disabled by Default (`"no"` when commented with `#`):** Add-on services like `cinder`, `ceph`, `octavia`, `magnum`, `barbican`, `prometheus`, and `grafana` stay off unless you uncomment them and set `"yes"`.
 
 ```yaml
-# ==============================================================================
-# 1. Core Cluster & Network Settings (Must Be Explicitly Set)
-# ==============================================================================
-kolla_base_distro: "ubuntu"                         # Base Linux OS on rack nodes ("ubuntu" or "rocky")
-openstack_release: "2026.2"                         # OpenStack version matching Kolla-Ansible 23.0.x
-kolla_internal_vip_address: "<UNUSED_MGMT_VIP>"     # Unused Virtual IP on management subnet (floats between controllers)
-network_interface: "ens3"                           # Management NIC (or "bond0") carrying internal API/DB traffic
-neutron_external_interface: "ens4"                  # Dedicated unnumbered NIC bridged into Open vSwitch br-ex
-enable_haproxy: "yes"                               # Keepalived + HAProxy load-balance APIs across multi-node controllers
+# Base OS distro running on target rack servers ("ubuntu" or "rocky")
+kolla_base_distro: "ubuntu"
 
-# ==============================================================================
-# 2. Core OpenStack Services — ENABLED BY DEFAULT (Commented "#" = Default "yes")
-# ==============================================================================
-# You do NOT need to uncomment these unless you want to disable one (e.g., enable_heat: "no"):
-# enable_openstack_core: "yes"
-# enable_keystone: "yes"
-# enable_glance: "yes"
-# enable_placement: "yes"
-# enable_nova: "yes"
-# enable_neutron: "yes"
-# enable_heat: "yes"
-# enable_horizon: "yes"
-# enable_mariadb: "yes"
-# enable_rabbitmq: "yes"
-# enable_memcached: "yes"
-# enable_fluentd: "yes"
+# OpenStack release version matching installed Kolla-Ansible 23.0.x
+openstack_release: "2026.2"
 
-# ==============================================================================
-# 3. Optional Production Add-Ons — DISABLED BY DEFAULT (Uncomment to Enable)
-# ==============================================================================
-enable_cinder: "yes"                                # Enable Cinder persistent block storage service
-enable_cinder_backend_lvm: "yes"                    # Use the "cinder-volumes" LVM group created in Part A
-# enable_ceph: "yes"                                # Enable Ceph distributed storage backend
-# enable_octavia: "yes"                             # Enable Load-Balancer-as-a-Service (requires Barbican)
-# enable_barbican: "yes"                            # Enable Key/Certificate Manager
-# enable_magnum: "yes"                              # Enable Kubernetes Cluster-as-a-Service (uses Heat)
-# enable_prometheus: "yes"                          # Enable Prometheus metrics monitoring
-# enable_grafana: "yes"                             # Enable Grafana dashboards
+# Unused Virtual IP (VIP) on the management subnet managed by Keepalived/HAProxy
+kolla_internal_vip_address: "<UNUSED_MANAGEMENT_VIP>"
+
+# Primary management/API network interface name on target servers
+network_interface: "<MGMT_NIC_NAME>"
+
+# Dedicated unnumbered interface connected to the external/provider switch port
+neutron_external_interface: "<EXTERNAL_NIC_NAME>"
+
+# Enable optional production services as required (Keystone, Glance, Nova, Neutron, Horizon are enabled by default)
+enable_cinder: "yes"
+enable_cinder_backend_lvm: "yes"
+# enable_ceph: "yes"
+# enable_octavia: "yes"
 ```
 
----
-
-### C. Deploy & Sync Config Changes (Explained Step-by-Step)
-
-Run these commands from your repository directory on the deployment workstation:
+### 2.4 Run the 4-Stage Deployment Pipeline
+Execute the deployment playbooks in sequence from the workspace directory:
 
 ```bash
 # 1. Activate the isolated Python virtual environment containing kolla-ansible
@@ -425,7 +414,26 @@ kolla-ansible post-deploy -i multinode
 #### Day-2 Reconfiguration & Syncing Changes to GitHub
 Whenever you edit `/etc/kolla/globals.yml` later (for example, enabling `enable_grafana: "yes"`):
 ```bash
-# 1. Apply the updated /etc/kolla/globals.yml settings to the running OpenStack cluster without rebuilding everything
+# Install the OpenStack command-line client inside the virtual environment
+pip install python-openstackclient
+
+# Load admin environment variables
+source /etc/kolla/admin-openrc.sh
+
+# Verify all OpenStack API endpoints and hypervisors are online
+openstack endpoint list
+openstack hypervisor list
+```
+* **Horizon Web Dashboard:** Open `http://<kolla_internal_vip_address>` in a browser. Log in as `admin` using the `keystone_admin_password` value stored in `/etc/kolla/passwords.yml`.
+
+---
+
+## Part 3: Day-2 Operations & Syncing Config Changes to GitHub
+
+Whenever `/etc/kolla/globals.yml` is updated for service changes or reconfigurations:
+
+```bash
+# 1. Apply updated /etc/kolla/globals.yml settings to the running OpenStack cluster
 kolla-ansible reconfigure -i multinode
 
 # 2. Copy the live /etc/kolla/globals.yml back into your local Git repository folder
