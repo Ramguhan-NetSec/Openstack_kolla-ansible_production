@@ -63,7 +63,7 @@ openstack_release: "2026.2"
 # All-In-One without haproxy and keepalived, you can set enable_haproxy to no
 # in "OpenStack options" section, and set this value to the IP of your
 # 'network_interface' as set in the Networking section below.
-kolla_internal_vip_address: "192.168.17.205"
+kolla_internal_vip_address: "172.16.128.149"
 
 # This is the DNS name that maps to the kolla_internal_vip_address VIP. By
 # default it is the same as kolla_internal_vip_address.
@@ -158,7 +158,7 @@ network_interface: "ens33"
 neutron_external_interface: "ens34"
 
 # Valid options are [ openvswitch, ovn ]
-#neutron_plugin_agent: "openvswitch"
+#neutron_plugin_agent: "ovn"
 
 # Enable wrapper containers to keep Neutron agent restarts isolated from the main service containers
 #neutron_agents_wrappers: true
@@ -323,7 +323,7 @@ neutron_external_interface: "ens34"
 # could disable some of these required roles and run their own services.
 #enable_glance: "{{ enable_openstack_core | bool }}"
 #enable_hacluster: false
-#enable_haproxy: true
+#enable_haproxy: false
 #enable_keepalived: "{{ enable_haproxy | bool }}"
 #enable_keystone: "{{ enable_openstack_core | bool }}"
 #enable_mariadb: true
@@ -388,7 +388,7 @@ neutron_external_interface: "ens34"
 #enable_ironic_prometheus_exporter: "{{ enable_ironic | bool and enable_prometheus | bool }}"
 #enable_ironic_pxe_filter: false
 #enable_iscsid: "{{ enable_cinder | bool and enable_cinder_backend_iscsi | bool }}"
-#enable_magnum: false
+#enable_magnum: true
 #enable_manila: false
 #enable_manila_backend_generic: false
 #enable_manila_backend_hnas: false
@@ -408,7 +408,7 @@ neutron_external_interface: "ens34"
 #enable_neutron_qos: false
 #enable_neutron_agent_ha: false
 #enable_neutron_bgp_dragent: false
-#enable_neutron_provider_networks: false
+#enable_neutron_provider_networks: true
 #enable_neutron_segments: false
 #enable_neutron_sfc: false
 #enable_neutron_trunk: false
@@ -434,7 +434,7 @@ neutron_external_interface: "ens34"
 #enable_osprofiler: false
 #enable_placement: "{{ enable_nova | bool }}"
 #enable_prometheus: false
-#enable_proxysql: true
+#enable_proxysql: false
 #enable_valkey: false
 #enable_skyline: false
 #enable_tacker: false
@@ -634,7 +634,7 @@ neutron_external_interface: "ens34"
 # Neutron - networking options
 ##############################
 # Enable distributed floating ip for OVN deployments
-#neutron_ovn_distributed_fip: false
+#neutron_ovn_distributed_fip: true
 
 #############################
 # Horizon - Dashboard Options
