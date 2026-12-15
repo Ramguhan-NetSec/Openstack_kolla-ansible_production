@@ -89,13 +89,14 @@ OpenStack Neutron supports two primary Open vSwitch-based mechanism drivers in K
 * **OVS & ML2/OVS (`openvswitch` — Legacy Architecture):**
   * **Open vSwitch (OVS)** is a virtual multilayer switch that forwards packets between VMs and physical NICs using OpenFlow rules.
   * **ML2/OVS** is OpenStack's traditional Neutron driver built on OVS. It relies on centralized Python agents (`neutron-l3-agent`, `neutron-dhcp-agent`, `neutron-metadata-agent`, and `neutron-openvswitch-agent`) communicating over **RabbitMQ RPC**, and implements virtual routers and DHCP servers using Linux network namespaces (`qrouter-*`, `qdhcp-*`), `iptables` NAT rules, and `dnsmasq` processes on dedicated `[network]` nodes.
+![alt text](image-5.png)
 * **OVN & ML2/OVN (`ovn` — Modern SDN Architecture):**
   * **Open Virtual Network (OVN)** is an open-source SDN control plane developed by the Open vSwitch team that brings native virtual networking (logical switches, distributed logical routers, stateful ACLs, and native DHCP) directly to OVS.
   * **ML2/OVN** replaces Neutron's fragmented Python agents with a declarative database-driven architecture:
     * **Northbound & Southbound OVSDB (`ovn-nb`, `ovn-sb`):** Store desired logical network topologies and compiled physical/OpenFlow bindings.
     * **`ovn-northd`:** Translates Neutron logical networks, routers, and security groups into logical datapath flows.
     * **`ovn-controller`:** Runs locally on every compute and gateway node, programming OpenFlow rules directly into the local `br-int` OVS bridge without RabbitMQ agent bottlenecks.
-
+![alt text](image-6.png)
 #### 2. Why ML2/OVS Is Being Phased Out
 While Kolla-Ansible still keeps `neutron_plugin_agent: "openvswitch"` as its out-of-the-box default, upstream OpenStack treats ML2/OVS as legacy/maintenance mode due to architectural limits at scale:
 * **Centralized Bottlenecks & Hair-Pinning:** Without complex Distributed Virtual Routing (DVR) overrides, East-West traffic between subnets and North-South Floating IP traffic must traverse centralized `[network]` nodes.
