@@ -367,7 +367,7 @@ neutron_external_interface: "ens34"
 #enable_grafana: false
 #enable_grafana_external: "{{ enable_grafana | bool }}"
 #enable_heat: "{{ enable_openstack_core | bool }}"
-#enable_horizon: "{{ enable_openstack_core | bool }}"
+enable_horizon: "false"
 #enable_horizon_blazar: "{{ enable_blazar | bool }}"
 #enable_horizon_cloudkitty: "{{ enable_cloudkitty | bool }}"
 #enable_horizon_designate: "{{ enable_designate | bool }}"
@@ -434,9 +434,9 @@ neutron_external_interface: "ens34"
 #enable_osprofiler: false
 #enable_placement: "{{ enable_nova | bool }}"
 #enable_prometheus: false
-#enable_proxysql: false
+enable_proxysql: false
 #enable_valkey: false
-#enable_skyline: false
+enable_skyline: true
 #enable_tacker: false
 #enable_trove: false
 #enable_trove_singletenant: false
