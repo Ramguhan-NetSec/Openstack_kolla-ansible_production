@@ -1,22 +1,22 @@
 # These initial groups are the only groups required to be modified. The
 # additional groups are for more control of the environment.
 [control]
-192.168.17.205 ansible_user=net-admin
+172.16.128.149 ansible_user=net-admin
 
 [network]
-192.168.17.205 ansible_user=net-admin
+172.16.128.149 ansible_user=net-admin
 
 [compute]
-192.168.17.205 ansible_user=net-admin
+172.16.128.149 ansible_user=net-admin
 
 [storage]
-192.168.17.205 ansible_user=net-admin
+172.16.128.149 ansible_user=net-admin
 
 [monitoring]
-192.168.17.205 ansible_user=net-admin
+172.16.128.149 ansible_user=net-admin
 
 [deployment]
-192.168.17.205 ansible_user=net-admin
+172.16.128.149 ansible_user=net-admin
 
 # You can explicitly specify which hosts run each project by updating the
 # groups in the sections below. Common services are grouped together.
@@ -587,9 +587,3 @@ letsencrypt
 
 [letsencrypt-lego:children]
 letsencrypt
-
-[redis]
-192.168.17.205
-
-[valkey]
-192.168.17.205
