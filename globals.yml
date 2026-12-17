@@ -158,7 +158,7 @@ network_interface: "ens33"
 neutron_external_interface: "ens34"
 
 # Valid options are [ openvswitch, ovn ]
-#neutron_plugin_agent: "ovn"
+neutron_plugin_agent: "ovn"
 
 # Enable wrapper containers to keep Neutron agent restarts isolated from the main service containers
 #neutron_agents_wrappers: true
@@ -323,7 +323,7 @@ neutron_external_interface: "ens34"
 # could disable some of these required roles and run their own services.
 #enable_glance: "{{ enable_openstack_core | bool }}"
 #enable_hacluster: false
-#enable_haproxy: false
+enable_haproxy: false
 #enable_keepalived: "{{ enable_haproxy | bool }}"
 #enable_keystone: "{{ enable_openstack_core | bool }}"
 #enable_mariadb: true
@@ -336,16 +336,16 @@ neutron_external_interface: "ens34"
 #enable_aodh: false
 #enable_barbican: false
 #enable_blazar: false
-#enable_ceilometer: false
+enable_ceilometer: true
 #enable_ceilometer_ipmi: false
 #enable_cells: false
 #enable_central_logging: false
 #enable_ceph_rgw: false
 #enable_ceph_rgw_loadbalancer: "{{ enable_ceph_rgw | bool }}"
-#enable_cinder: false
-#enable_cinder_backup: true
+enable_cinder: true
+enable_cinder_backup: false
 #enable_cinder_backend_iscsi: "{{ enable_cinder_backend_lvm | bool }}"
-#enable_cinder_backend_lvm: false
+enable_cinder_backend_lvm: true
 #enable_cinder_backend_nfs: false
 #enable_cinder_backend_quobyte: false
 #enable_cinder_backend_pure_iscsi: false
@@ -354,7 +354,7 @@ neutron_external_interface: "ens34"
 #enable_cinder_backend_pure_nvme_tcp: false
 #enable_cinder_backend_lightbits: false
 #enable_cinder_backend_vast: false
-#enable_cloudkitty: false
+enable_cloudkitty: true
 #enable_collectd: false
 #enable_cyborg: false
 #enable_designate: false
@@ -362,14 +362,14 @@ neutron_external_interface: "ens34"
 #enable_etcd: false
 #enable_fluentd: true
 #enable_fluentd_systemd: "{{ (enable_fluentd | bool) and (enable_central_logging | bool) }}"
-#enable_gnocchi: false
+enable_gnocchi: true
 #enable_gnocchi_statsd: false
-#enable_grafana: false
+enable_grafana: true
 #enable_grafana_external: "{{ enable_grafana | bool }}"
 #enable_heat: "{{ enable_openstack_core | bool }}"
-enable_horizon: "false"
+enable_horizon: true
 #enable_horizon_blazar: "{{ enable_blazar | bool }}"
-#enable_horizon_cloudkitty: "{{ enable_cloudkitty | bool }}"
+enable_horizon_cloudkitty: "{{ enable_cloudkitty | bool }}"
 #enable_horizon_designate: "{{ enable_designate | bool }}"
 #enable_horizon_fwaas: "{{ enable_neutron_fwaas | bool }}"
 #enable_horizon_heat: "{{ enable_heat | bool }}"
@@ -436,7 +436,7 @@ enable_horizon: "false"
 #enable_prometheus: false
 enable_proxysql: false
 #enable_valkey: false
-enable_skyline: true
+enable_skyline: false
 #enable_tacker: false
 #enable_trove: false
 #enable_trove_singletenant: false
@@ -862,15 +862,3 @@ enable_skyline: true
 
 ####################
 # Corosync options
-####################
-
-# this is UDP port
-#hacluster_corosync_port: 5405
-
-##############
-# etcd options
-##############
-# If `etcd_remove_deleted_members` is enabled, Kolla Ansible will automatically
-# remove etcd members from the cluster that are no longer in the inventory.
-#etcd_remove_deleted_members: false
-enable_haproxy: "no"
